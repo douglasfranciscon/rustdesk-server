@@ -442,6 +442,56 @@ async fn secure_tcp_accepts_punch_hole_retries() {
     }
 }
 
+/// Quando o alvo aceita por relay, a API recebe /connections/relay para marcar a
+/// tentativa que ela já tinha gravado como punch_hole.
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_session_is_reported_to_the_api() {
+    let _mock = spawn_mock(46999);
+    let _hbbs = spawn_hbbs(46116, Some("http://127.0.0.1:46999"));
+    assert_eq!(
+        register_pk(46116, "555444337", "maquina-a").await,
+        register_pk_response::Result::OK
+    );
+
+    let mut controller = connect(46116).await;
+    let controller_addr = controller.local_addr();
+    let mut msg = RendezvousMessage::new();
+    msg.set_punch_hole_request(PunchHoleRequest {
+        id: "555444337".to_owned(),
+        token: "tok-aprovado".to_owned(),
+        ..Default::default()
+    });
+    controller.send(&msg).await.expect("send punch hole request");
+    wait_for_attempt(46999, r#""target_id": "555444337""#);
+
+    // o alvo responde que vai por relay
+    let mut target = connect(46116).await;
+    let mut rr = RelayResponse {
+        socket_addr: hbb_common::AddrMangle::encode(controller_addr).into(),
+        uuid: "uuid-de-teste".to_owned(),
+        ..Default::default()
+    };
+    rr.set_id("555444337".to_owned());
+    let mut msg = RendezvousMessage::new();
+    msg.set_relay_response(rr);
+    target.send(&msg).await.expect("send relay response");
+    controller
+        .next_timeout(2000)
+        .await
+        .expect("no relay response to the controller")
+        .expect("read response");
+
+    let mut state = String::new();
+    for _ in 0..60 {
+        state = mock_state(46999);
+        if state.contains(r#""relays": [{"#) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(state.contains(r#""relays": [{"#), "no relay report: {state}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn vanilla_without_api_url_does_not_block() {
     let _hbbs = spawn_hbbs(42116, None);

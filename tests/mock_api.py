@@ -5,6 +5,7 @@ Endpoints do contrato:
   POST /peers/seen           {"id": "...", "ip": "..."}    -> 200
   POST /peers/registro       {"id": "...", "uuid": "..."}  -> 200 {"ok": true} | {"ok": false, "motivo": "uuid_mismatch"}
   POST /connections/attempt  {"target_id": ..., "result": ...} -> 200 (auditoria)
+  POST /connections/relay    {"target_id": ..., "ip": ...} -> 200 (sessao por relay)
   POST /api/login            -> devolve access_token fixo "tok-aprovado"
   POST /api/currentUser, /api/logout, /api/heartbeat, /api/sysinfo -> 200 {}
 
@@ -27,6 +28,7 @@ APPROVED = {"tok-aprovado"}
 PEERS_SEEN = {}
 ATTEMPTS = []
 MAX_ATTEMPTS = 200
+RELAYS = []  # confirmacoes em /connections/relay
 OWNERS = {}  # id -> uuid (base64) dono do ID
 REGISTROS = []  # chamadas a /peers/registro, com a resposta dada
 REGISTRO = {"on": True}
@@ -76,6 +78,7 @@ class Handler(BaseHTTPRequestHandler):
                 "approved": sorted(APPROVED),
                 "peers_seen": PEERS_SEEN,
                 "attempts": ATTEMPTS,
+                "relays": RELAYS,
                 "owners": OWNERS,
                 "registros": REGISTROS,
             })
@@ -132,6 +135,10 @@ class Handler(BaseHTTPRequestHandler):
                 f" alvo={body.get('target_id')} ip={body.get('ip')} user={body.get('user')}"
                 f" server={body.get('server')}"
             )
+            self._send(200)
+        elif url.path == "/connections/relay":
+            RELAYS.append(body)
+            print(f"  relay alvo={body.get('target_id')} ip={body.get('ip')} server={body.get('server')}")
             self._send(200)
         elif url.path == "/api/login":
             print(f"  login de {body.get('username')!r} id={body.get('id')} uuid={body.get('uuid')}")

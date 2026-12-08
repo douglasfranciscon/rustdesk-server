@@ -617,6 +617,10 @@ impl RendezvousServer {
                         }
                     }
                     if let Some(peer) = self.pm.get_in_memory(&rf.id).await {
+                        crate::control_api::report_relay(
+                            &rf.id,
+                            &try_into_v4(addr).ip().to_string(),
+                        );
                         let mut msg_out = RendezvousMessage::new();
                         rf.socket_addr = AddrMangle::encode(addr).into();
                         msg_out.set_request_relay(rf);
@@ -629,6 +633,19 @@ impl RendezvousServer {
                     let addr_b = AddrMangle::decode(&rr.socket_addr);
                     rr.socket_addr = Default::default();
                     let id = rr.id();
+                    // o alvo aceitou por relay (o id so vem quando foi ele que
+                    // iniciou; no outro caso o RequestRelay acima ja avisou). So
+                    // vale com um controlador esperando neste endereco.
+                    if !id.is_empty()
+                        && rr.refuse_reason.is_empty()
+                        && self
+                            .tcp_punch
+                            .lock()
+                            .await
+                            .contains_key(&try_into_v4(addr_b))
+                    {
+                        crate::control_api::report_relay(id, &try_into_v4(addr_b).ip().to_string());
+                    }
                     if !id.is_empty() {
                         let pk = self.get_pk(&rr.version, id.to_owned()).await;
                         rr.set_pk(pk);

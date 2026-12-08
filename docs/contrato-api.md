@@ -199,7 +199,7 @@ Request:
 | `user` | sim | Nome que a API devolveu no `/tokens/verify`. `null` quando o token era inválido, quando o verify respondeu 200 sem `user`, ou quando o `CONTROL_API_FAIL_OPEN` liberou sem consulta. |
 | `result` | não | `allowed` \| `login_required` \| `denied` \| `api_down` (ver abaixo). |
 | `reason` | sim | Mensagem exibida ao atendente no bloqueio. `null` quando `allowed`. |
-| `kind` | não | `punch_hole` (conexão direta/P2P) ou `relay` (via servidor de relay). |
+| `kind` | não | Tipo do **pedido**, não do resultado: `punch_hole` ou `relay`. Sessão que vai por relay é confirmada depois em `/connections/relay`. |
 | `conn_type` | não | `DEFAULT_CONN` (acesso remoto), `FILE_TRANSFER`, `PORT_FORWARD`, `RDP`, `VIEW_CAMERA`, `TERMINAL`. |
 | `version` | sim | Versão do client RustDesk. `null` quando `kind = "relay"`. |
 | `via` | não | `tcp` ou `ws` (WebSocket). |
@@ -222,6 +222,16 @@ Volume e duplicidade: o client reenvia o `PunchHoleRequest` várias vezes e aind
 Ao gravar: resolver o `token` para `user_id`/`session_id` (mesma consulta do verify) e **não armazenar o token em claro**. Token não encontrado (normal em `denied`) ou vazio (`login_required`) → gravar com `user_id` nulo; o evento não pode ser descartado por isso, ele é justamente o registro de uma tentativa não autorizada.
 
 Kill switch no hbbs: `CONTROL_API_ATTEMPTS=N` desliga só estes eventos, sem afetar o resto.
+
+### POST /connections/relay
+
+A sessão vai por relay. Enviado cerca de 2 s depois de o alvo aceitar por relay (ou de o controlador pedir relay), com as mesmas regras de `/connections/attempt` (fire-and-forget, mesmo kill switch).
+
+```json
+{ "target_id": "123456789", "ip": "200.150.10.20", "at": "2026-07-31T12:34:56Z" }
+```
+
+`ip` é o do atendente; `server` segue a regra das outras rotas. A API **não cria registro**: marca como relay a tentativa `allowed` mais recente com o mesmo `target_id` + `ip` + `server` nos últimos 60 s, e ignora se não achar. Pode chegar repetido. Responder 200 `{}`.
 
 ---
 

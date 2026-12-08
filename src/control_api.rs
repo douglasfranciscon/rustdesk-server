@@ -695,6 +695,46 @@ pub async fn report_attempt(a: Attempt<'_>) {
     });
 }
 
+// espera antes de confirmar o relay, para o POST da tentativa (disparado no
+// pedido, instantes antes) já ter sido gravado pela API
+const RELAY_REPORT_DELAY_SECS: u64 = 2;
+
+/// Tells the control API that an attempt already reported by [`report_attempt`]
+/// is going through the relay. Same rules: audit only, fire and forget.
+pub fn report_relay(target_id: &str, from_ip: &str) {
+    if !is_enabled() || !CONFIG.attempts || target_id.is_empty() {
+        return;
+    }
+    let key = format!("{}|{}", from_ip, target_id);
+    let body = with_server(serde_json::json!({
+        "target_id": target_id,
+        "ip": from_ip,
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    }));
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(RELAY_REPORT_DELAY_SECS)).await;
+        if let Some(client) = HTTP.as_ref() {
+            let mut req = client
+                .post(format!("{}/connections/relay", CONFIG.url))
+                .json(&body);
+            if !CONFIG.token.is_empty() {
+                req = req.bearer_auth(&CONFIG.token);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    log::info!("BR_SUPORTE: connections/relay {} -> HTTP {}", key, resp.status())
+                }
+                Ok(resp) => log::warn!(
+                    "BR_SUPORTE: connections/relay {} returned {}",
+                    key,
+                    resp.status()
+                ),
+                Err(err) => log::warn!("BR_SUPORTE: connections/relay {} failed: {}", key, err),
+            }
+        }
+    });
+}
+
 /// Records a blocked connection attempt for the local console diagnostics.
 pub async fn record_block(from_ip: &str, target_id: &str, reason: &str) {
     log::warn!(

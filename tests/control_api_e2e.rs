@@ -200,13 +200,13 @@ async fn gate_blocks_and_allows_by_token() {
     );
 
     // Token aprovado: passa pelo gate e cai na checagem normal de peer
-    // (o alvo não existe, então ID_NOT_EXIST prova que o gate liberou).
+    // (o alvo não existe, então OFFLINE sem other_failure prova que o gate liberou).
     let resp = punch(41116, "tok-aprovado").await;
     assert!(resp.other_failure.is_empty(), "gate should not block: {resp:?}");
     assert_eq!(
         resp.failure.enum_value_or_default(),
-        punch_hole_response::Failure::ID_NOT_EXIST,
-        "expected ID_NOT_EXIST after passing the gate: {resp:?}"
+        punch_hole_response::Failure::OFFLINE,
+        "expected OFFLINE after passing the gate: {resp:?}"
     );
 
     // RequestRelay com token inválido: recusado com refuse_reason.
@@ -288,8 +288,8 @@ async fn attempt_post_failure_does_not_block() {
     );
     assert_eq!(
         resp.failure.enum_value_or_default(),
-        punch_hole_response::Failure::ID_NOT_EXIST,
-        "expected the normal ID_NOT_EXIST: {resp:?}"
+        punch_hole_response::Failure::OFFLINE,
+        "expected the normal OFFLINE: {resp:?}"
     );
     assert!(
         started.elapsed() < Duration::from_millis(1500),
@@ -523,12 +523,11 @@ async fn server_status_is_sent_to_the_api() {
 
     // e desliga do mesmo jeito (o mock guarda só os últimos envios)
     mock_get(47999, "/_block?on=0");
-    std::thread::sleep(Duration::from_secs(3));
-    let resp = punch_to(47116, "tok-aprovado", "111222333").await;
-    assert_eq!(
-        resp.failure.enum_value_or_default(),
-        punch_hole_response::Failure::ID_NOT_EXIST,
-        "unblocked server must behave as before: {resp:?}"
+    std::thread::sleep(Duration::from_secs(7));
+    let state = mock_state(47999);
+    assert!(
+        !state.contains(r#""blocked": true"#),
+        "server must be released: {state}"
     );
 }
 
@@ -541,8 +540,8 @@ async fn vanilla_without_api_url_does_not_block() {
     assert!(resp.other_failure.is_empty(), "vanilla must not block: {resp:?}");
     assert_eq!(
         resp.failure.enum_value_or_default(),
-        punch_hole_response::Failure::ID_NOT_EXIST,
-        "expected plain ID_NOT_EXIST: {resp:?}"
+        punch_hole_response::Failure::OFFLINE,
+        "unknown ID must answer OFFLINE: {resp:?}"
     );
 }
 

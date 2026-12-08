@@ -1096,9 +1096,11 @@ impl RendezvousServer {
             }
             Ok((msg_out, Some(peer_addr)))
         } else {
+            // ID desconhecido também é OFFLINE: cada servidor só conhece quem se
+            // registrou nele, e "ID não existe" enganava com a máquina só desligada.
             let mut msg_out = RendezvousMessage::new();
             msg_out.set_punch_hole_response(PunchHoleResponse {
-                failure: punch_hole_response::Failure::ID_NOT_EXIST.into(),
+                failure: punch_hole_response::Failure::OFFLINE.into(),
                 ..Default::default()
             });
             Ok((msg_out, None))

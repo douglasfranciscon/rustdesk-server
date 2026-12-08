@@ -362,6 +362,86 @@ async fn registration_owner_is_decided_by_the_api() {
     );
 }
 
+/// Com secure tcp, o app repete o PunchHoleRequest na mesma conexão quando o
+/// alvo não responde. O sink sai do laço de leitura no primeiro pedido, e os
+/// seguintes precisam continuar sendo decifrados (senão o hbbs fecha a conexão).
+#[tokio::test(flavor = "multi_thread")]
+async fn secure_tcp_accepts_punch_hole_retries() {
+    use sodiumoxide::crypto::{box_, secretbox, sign};
+    sodiumoxide::init().ok();
+    let (sign_pk, sign_sk) = sign::gen_keypair();
+    let private_key = base64::encode(sign_sk.as_ref());
+    let licence_key = base64::encode(sign_pk.as_ref());
+    let _hbbs = spawn_hbbs_env(45116, None, &[("KEY", private_key.as_str())]);
+
+    // alvo registrado (online) que nunca responde ao punch hole
+    assert_eq!(
+        register_pk(45116, "555444336", "maquina-a").await,
+        register_pk_response::Result::OK
+    );
+
+    let mut stream = connect(45116).await;
+    let bytes = stream
+        .next_timeout(5000)
+        .await
+        .expect("no key exchange from hbbs")
+        .expect("read key exchange");
+    let signed = match RendezvousMessage::parse_from_bytes(&bytes)
+        .expect("parse key exchange")
+        .union
+    {
+        Some(rendezvous_message::Union::KeyExchange(ex)) => ex.keys[0].clone(),
+        other => panic!("unexpected message: {other:?}"),
+    };
+    let server_pk = sign::verify(&signed, &sign_pk).expect("signature of the server box pk");
+    let server_pk = box_::PublicKey::from_slice(&server_pk).expect("server box pk");
+    let (our_pk, our_sk) = box_::gen_keypair();
+    let symmetric = secretbox::gen_key();
+    let sealed = box_::seal(
+        &symmetric.0,
+        &box_::Nonce([0u8; box_::NONCEBYTES]),
+        &server_pk,
+        &our_sk,
+    );
+    let mut msg = RendezvousMessage::new();
+    msg.set_key_exchange(KeyExchange {
+        keys: vec![our_pk.0.to_vec().into(), sealed.into()],
+        ..Default::default()
+    });
+    stream.send(&msg).await.expect("send key exchange");
+    stream.set_key(symmetric);
+
+    let mut msg = RendezvousMessage::new();
+    msg.set_punch_hole_request(PunchHoleRequest {
+        id: "555444336".to_owned(),
+        licence_key,
+        ..Default::default()
+    });
+    for attempt in 1..=3 {
+        stream.send(&msg).await.expect("send punch hole request");
+        // None = só estourou o tempo (conexão aberta); Some = o hbbs fechou
+        let got = stream.next_timeout(500).await;
+        assert!(got.is_none(), "attempt {attempt} closed the connection: {got:?}");
+    }
+
+    // passado o prazo sem resposta do alvo, vem OFFLINE (cifrado)
+    let bytes = stream
+        .next_timeout(3000)
+        .await
+        .expect("no OFFLINE for a silent target")
+        .expect("read response");
+    match RendezvousMessage::parse_from_bytes(&bytes)
+        .expect("parse response")
+        .union
+    {
+        Some(rendezvous_message::Union::PunchHoleResponse(phr)) => assert_eq!(
+            phr.failure.enum_value_or_default(),
+            punch_hole_response::Failure::OFFLINE
+        ),
+        other => panic!("unexpected response: {other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn vanilla_without_api_url_does_not_block() {
     let _hbbs = spawn_hbbs(42116, None);

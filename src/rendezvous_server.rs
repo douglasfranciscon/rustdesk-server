@@ -48,6 +48,11 @@ enum Data {
 }
 
 const REG_TIMEOUT: i64 = 30_000;
+// Prazo (desde a chegada do PunchHoleRequest) para o alvo responder. Tem de ser
+// menor que os 3 s que o app espera antes de repetir o pedido.
+const PUNCH_REPLY_TIMEOUT: u64 = 2_500;
+// folga minima para o alvo quando a consulta do token ja gastou o prazo
+const PUNCH_REPLY_MIN_WAIT: u64 = 1_000;
 type TcpStreamSink = SplitSink<Framed<TcpStream, BytesCodec>, Bytes>;
 type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, tungstenite::Message>;
 // Logged-in clients (>= 1.4.1) do a KeyExchange with the rendezvous server and
@@ -481,6 +486,9 @@ impl RendezvousServer {
         addr: SocketAddr,
         key: &str,
         ws: bool,
+        // estado de decifragem do secure tcp, preenchido no KeyExchange. Fica com
+        // o laço de leitura porque o sink sai daqui no punch hole / relay.
+        recv_key: &mut Option<Encrypt>,
     ) -> bool {
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
             match msg_in.union {
@@ -536,6 +544,9 @@ impl RendezvousServer {
                         log::error!("KeyExchange: invalid symmetric key length from {}", addr);
                         return false;
                     };
+                    // mesma chave, contadores independentes: o sink so cifra e
+                    // o laco de leitura so decifra
+                    *recv_key = Some(Encrypt::new(key.clone()));
                     if let Some(sink) = sink.as_mut() {
                         match sink {
                             Sink::TcpStream(s) => s.encrypt = Some(Encrypt::new(key)),
@@ -1128,6 +1139,8 @@ impl RendezvousServer {
         key: &str,
         ws: bool,
     ) -> ResultType<()> {
+        let started = Instant::now();
+        let controller = try_into_v4(addr);
         let (msg, to_addr) = self.handle_punch_hole_request(addr, ph, key, ws).await?;
         if let Some(addr) = to_addr {
             // peer B may have registered over websocket (logged-in client);
@@ -1138,6 +1151,27 @@ impl RendezvousServer {
             } else {
                 self.tx.send(Data::Msg(msg.into(), addr))?;
             }
+            // Alvo que nao responde: avisa OFFLINE, e o app tenta o outro
+            // servidor. PunchHoleSent, LocalAddr e RelayResponse tiram o sink de
+            // `tcp_punch`; se ele ainda estiver la no prazo, ninguem respondeu.
+            let spent = started.elapsed().as_millis() as u64;
+            let wait = PUNCH_REPLY_TIMEOUT
+                .saturating_sub(spent)
+                .max(PUNCH_REPLY_MIN_WAIT);
+            let tcp_punch = self.tcp_punch.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let mut sink = tcp_punch.lock().await.remove(&controller);
+                if sink.is_some() {
+                    let mut msg_out = RendezvousMessage::new();
+                    msg_out.set_punch_hole_response(PunchHoleResponse {
+                        failure: punch_hole_response::Failure::OFFLINE.into(),
+                        ..Default::default()
+                    });
+                    log::info!("no reply to punch hole from {}, answering OFFLINE", controller);
+                    Self::send_to_sink(&mut sink, msg_out).await;
+                }
+            });
         } else {
             self.send_to_tcp_sync(msg, addr).await?;
         }
@@ -1434,6 +1468,7 @@ impl RendezvousServer {
         ws: bool,
     ) -> ResultType<()> {
         let mut sink;
+        let mut recv_key: Option<Encrypt> = None;
         if ws {
             use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
             let callback = |req: &Request, response: Response| {
@@ -1468,7 +1503,10 @@ impl RendezvousServer {
             }));
             while let Ok(Some(Ok(msg))) = timeout(30_000, b.next()).await {
                 if let tungstenite::Message::Binary(bytes) = msg {
-                    if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
+                    if !self
+                        .handle_tcp(&bytes, &mut sink, addr, key, ws, &mut recv_key)
+                        .await
+                    {
                         break;
                     }
                 }
@@ -1485,15 +1523,16 @@ impl RendezvousServer {
                 self.key_exchange_phase1(addr, &mut sink).await;
             }
             while let Ok(Some(Ok(mut bytes))) = timeout(30_000, b.next()).await {
-                if let Some(Sink::TcpStream(s)) = sink.as_mut() {
-                    if let Some(key) = s.encrypt.as_mut() {
-                        if let Err(err) = key.dec(&mut bytes) {
-                            log::error!("decrypt tcp data from {:?} failed: {:?}", addr, err);
-                            break;
-                        }
+                if let Some(recv_key) = recv_key.as_mut() {
+                    if let Err(err) = recv_key.dec(&mut bytes) {
+                        log::error!("decrypt tcp data from {:?} failed: {:?}", addr, err);
+                        break;
                     }
                 }
-                if !self.handle_tcp(&bytes, &mut sink, addr, key, ws).await {
+                if !self
+                    .handle_tcp(&bytes, &mut sink, addr, key, ws, &mut recv_key)
+                    .await
+                {
                     break;
                 }
             }

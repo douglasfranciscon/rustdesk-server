@@ -51,6 +51,11 @@ jobs:
       - name: Build
         run: cargo build --release --target=${{ env.TARGET }}
 
+      # a imagem só é publicada se os testes passarem. Um por vez: alguns
+      # testes e2e usam a mesma porta
+      - name: Test
+        run: cargo test --release --target=${{ env.TARGET }} -- --test-threads=1
+
       - name: Stage binaries for Docker (s6 image)
         run: |
           cp -v target/${{ env.TARGET }}/release/hbbs docker/rootfs/usr/bin/

@@ -4,7 +4,7 @@ use crate::common::*;
 use hbb_common::{log, tokio, tokio::sync::Mutex};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const MSG_LOGIN_REQUIRED: &str = "Acesso negado: faça login no aplicativo para conectar.";
@@ -759,6 +759,28 @@ pub fn count_punch_silent() {
     PUNCH_SILENT.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Modo manutenção, ligado pela API na resposta do /servers/status.
+static BLOCK_NEW: AtomicBool = AtomicBool::new(false);
+
+/// true = recusar conexões novas (o controlador recebe OFFLINE e vai ao outro
+/// servidor). Registros e sessões abertas não mudam.
+pub fn blocks_new() -> bool {
+    BLOCK_NEW.load(Ordering::Relaxed)
+}
+
+/// Só uma resposta de sucesso com `block_new: true` bloqueia. Qualquer outra
+/// coisa libera, inclusive erro, 404 e corpo ilegível (chegam aqui como Null):
+/// o servidor não pode ficar preso bloqueado por falha da API.
+fn apply_status_reply(reply: &serde_json::Value) {
+    let block = reply.get("block_new").and_then(|v| v.as_bool()) == Some(true);
+    if BLOCK_NEW.swap(block, Ordering::Relaxed) != block {
+        log::info!(
+            "BR_SUPORTE: conexoes novas {}",
+            if block { "BLOQUEADAS" } else { "liberadas" }
+        );
+    }
+}
+
 /// Intervalo do envio de saúde; None quando desligado.
 pub fn status_interval() -> Option<Duration> {
     (is_enabled() && CONFIG.status).then(|| Duration::from_secs(CONFIG.status_secs))
@@ -812,6 +834,8 @@ pub async fn report_status(uptime_secs: u64, peers_online: usize, relay_port: u1
         "mem_total_mb": proc_mb("/proc/meminfo", "MemTotal:"),
         "mem_available_mb": proc_mb("/proc/meminfo", "MemAvailable:"),
         "hbbs_rss_mb": proc_mb("/proc/self/status", "VmRSS:"),
+        // presente = este hbbs entende o modo manutenção; valor = o que está valendo
+        "blocked": blocks_new(),
     }));
     if let Some(client) = HTTP.as_ref() {
         let mut req = client
@@ -820,11 +844,20 @@ pub async fn report_status(uptime_secs: u64, peers_online: usize, relay_port: u1
         if !CONFIG.token.is_empty() {
             req = req.bearer_auth(&CONFIG.token);
         }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {}
-            Ok(resp) => log::warn!("BR_SUPORTE: servers/status returned {}", resp.status()),
-            Err(err) => log::warn!("BR_SUPORTE: servers/status failed: {}", err),
-        }
+        let reply = match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                resp.json::<serde_json::Value>().await.unwrap_or_default()
+            }
+            Ok(resp) => {
+                log::warn!("BR_SUPORTE: servers/status returned {}", resp.status());
+                serde_json::Value::Null
+            }
+            Err(err) => {
+                log::warn!("BR_SUPORTE: servers/status failed: {}", err);
+                serde_json::Value::Null
+            }
+        };
+        apply_status_reply(&reply);
     }
 }
 

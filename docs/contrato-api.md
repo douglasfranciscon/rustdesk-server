@@ -235,6 +235,8 @@ Saúde de cada hbbs, a cada `CONTROL_API_STATUS_SECS` (default 60). Fire-and-for
 
 `server` segue a regra das outras rotas. `relay_connections` são conexões abertas no relay (2 por sessão; só vale com hbbr no mesmo container). `punch_requests` e `punch_silent` (máquina não respondeu) são **acumulados** desde o início do processo: a API calcula a diferença entre dois envios, e `uptime_secs` menor que o anterior indica reinício. A API ignora `at` (vale o relógio dela), aceita `null` e campo desconhecido e responde sempre 200 `{}`. Load e memória são da máquina do servidor; leituras do sistema podem vir `null`.
 
+**Modo manutenção (br9).** A resposta deste envio pode trazer `{"block_new": true}`: o hbbs passa a responder OFFLINE a todo pedido de conexão novo (o app a partir da 1.4.9.113 vai ao outro servidor). Registros e sessões abertas não mudam. Só `block_new: true` numa resposta de sucesso bloqueia: `false`, campo ausente, erro, 404, timeout ou corpo ilegível liberam; um hbbs recém-iniciado começa liberado e pergunta em até 5 s. O request leva `blocked` (o que está valendo): hbbs que **não manda esse campo não suporta o modo**. É permitido bloquear os dois servidores ao mesmo tempo.
+
 ### POST /connections/relay
 
 A sessão vai por relay. Enviado cerca de 2 s depois de o alvo aceitar por relay (ou de o controlador pedir relay), com as mesmas regras de `/connections/attempt` (fire-and-forget, mesmo kill switch).

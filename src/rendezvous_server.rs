@@ -206,8 +206,10 @@ impl RendezvousServer {
             let relay_port = (port + 1) as u16;
             let started = Instant::now();
             tokio::spawn(async move {
+                // primeiro envio logo na partida (é a resposta dele que diz se o
+                // servidor está bloqueado), com uns segundos para os peers voltarem
+                tokio::time::sleep(Duration::from_secs(5).min(every)).await;
                 let mut timer = interval(every);
-                timer.tick().await; // o primeiro tick é imediato, sem peers ainda
                 loop {
                     timer.tick().await;
                     let online = pm.count_online(REG_TIMEOUT).await;
@@ -1174,6 +1176,16 @@ impl RendezvousServer {
         let started = Instant::now();
         let controller = try_into_v4(addr);
         crate::control_api::count_punch_request();
+        // modo manutenção: nada é repassado à máquina, e o OFFLINE na hora faz o
+        // app tentar o outro servidor
+        if crate::control_api::blocks_new() {
+            let mut msg_out = RendezvousMessage::new();
+            msg_out.set_punch_hole_response(PunchHoleResponse {
+                failure: punch_hole_response::Failure::OFFLINE.into(),
+                ..Default::default()
+            });
+            return self.send_to_tcp_sync(msg_out, addr).await;
+        }
         let (msg, to_addr) = self.handle_punch_hole_request(addr, ph, key, ws).await?;
         if let Some(addr) = to_addr {
             // peer B may have registered over websocket (logged-in client);

@@ -510,6 +510,26 @@ async fn server_status_is_sent_to_the_api() {
         "status must carry the server name: {state}"
     );
     assert!(state.contains(r#""uptime_secs""#), "{state}");
+
+    // modo manutenção: a API liga na resposta do status, o punch hole vira OFFLINE
+    mock_get(47999, "/_block?on=1");
+    wait_for_attempt(47999, r#""blocked": true"#);
+    let resp = punch_to(47116, "tok-aprovado", "111222333").await;
+    assert_eq!(
+        resp.failure.enum_value_or_default(),
+        punch_hole_response::Failure::OFFLINE,
+        "blocked server must answer OFFLINE: {resp:?}"
+    );
+
+    // e desliga do mesmo jeito (o mock guarda só os últimos envios)
+    mock_get(47999, "/_block?on=0");
+    std::thread::sleep(Duration::from_secs(3));
+    let resp = punch_to(47116, "tok-aprovado", "111222333").await;
+    assert_eq!(
+        resp.failure.enum_value_or_default(),
+        punch_hole_response::Failure::ID_NOT_EXIST,
+        "unblocked server must behave as before: {resp:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

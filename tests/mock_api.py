@@ -30,6 +30,7 @@ ATTEMPTS = []
 MAX_ATTEMPTS = 200
 RELAYS = []  # confirmacoes em /connections/relay
 STATUSES = []  # ultimos envios de /servers/status
+BLOCK = {"on": False}  # modo manutencao devolvido em /servers/status
 OWNERS = {}  # id -> uuid (base64) dono do ID
 REGISTROS = []  # chamadas a /peers/registro, com a resposta dada
 REGISTRO = {"on": True}
@@ -74,6 +75,9 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/_registro":
             REGISTRO["on"] = (qs.get("on") or ["1"])[0] != "0"
             self._send(200, REGISTRO)
+        elif url.path == "/_block":
+            BLOCK["on"] = (qs.get("on") or ["1"])[0] != "0"
+            self._send(200, BLOCK)
         elif url.path == "/_state":
             self._send(200, {
                 "approved": sorted(APPROVED),
@@ -145,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/servers/status":
             STATUSES.append(body)
             del STATUSES[:-5]
-            self._send(200)
+            self._send(200, {"block_new": BLOCK["on"]})
         elif url.path == "/api/login":
             print(f"  login de {body.get('username')!r} id={body.get('id')} uuid={body.get('uuid')}")
             self._send(200, {

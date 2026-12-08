@@ -223,6 +223,18 @@ Ao gravar: resolver o `token` para `user_id`/`session_id` (mesma consulta do ver
 
 Kill switch no hbbs: `CONTROL_API_ATTEMPTS=N` desliga só estes eventos, sem afetar o resto.
 
+### POST /servers/status
+
+Saúde de cada hbbs, a cada `CONTROL_API_STATUS_SECS` (default 60). Fire-and-forget; `CONTROL_API_STATUS=N` desliga. Sem envio por uns 3 min = servidor fora do ar.
+
+```json
+{ "version": "1.1.17-br8", "at": "2026-07-31T12:34:56Z", "uptime_secs": 3600,
+  "peers_online": 1571, "relay_connections": 6, "punch_requests": 4, "punch_silent": 0,
+  "load_1m": 0.42, "cpus": 4, "mem_total_mb": 7940, "mem_available_mb": 3120, "hbbs_rss_mb": 85 }
+```
+
+`server` segue a regra das outras rotas. `relay_connections` são conexões abertas no relay (2 por sessão; só vale com hbbr no mesmo container). `punch_requests` e `punch_silent` (máquina não respondeu) são **acumulados** desde o início do processo: a API calcula a diferença entre dois envios, e `uptime_secs` menor que o anterior indica reinício. A API ignora `at` (vale o relógio dela), aceita `null` e campo desconhecido e responde sempre 200 `{}`. Load e memória são da máquina do servidor; leituras do sistema podem vir `null`.
+
 ### POST /connections/relay
 
 A sessão vai por relay. Enviado cerca de 2 s depois de o alvo aceitar por relay (ou de o controlador pedir relay), com as mesmas regras de `/connections/attempt` (fire-and-forget, mesmo kill switch).

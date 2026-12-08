@@ -29,6 +29,7 @@ PEERS_SEEN = {}
 ATTEMPTS = []
 MAX_ATTEMPTS = 200
 RELAYS = []  # confirmacoes em /connections/relay
+STATUSES = []  # ultimos envios de /servers/status
 OWNERS = {}  # id -> uuid (base64) dono do ID
 REGISTROS = []  # chamadas a /peers/registro, com a resposta dada
 REGISTRO = {"on": True}
@@ -79,6 +80,7 @@ class Handler(BaseHTTPRequestHandler):
                 "peers_seen": PEERS_SEEN,
                 "attempts": ATTEMPTS,
                 "relays": RELAYS,
+                "statuses": STATUSES,
                 "owners": OWNERS,
                 "registros": REGISTROS,
             })
@@ -139,6 +141,10 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/connections/relay":
             RELAYS.append(body)
             print(f"  relay alvo={body.get('target_id')} ip={body.get('ip')} server={body.get('server')}")
+            self._send(200)
+        elif url.path == "/servers/status":
+            STATUSES.append(body)
+            del STATUSES[:-5]
             self._send(200)
         elif url.path == "/api/login":
             print(f"  login de {body.get('username')!r} id={body.get('id')} uuid={body.get('uuid')}")

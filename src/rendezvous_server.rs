@@ -201,6 +201,21 @@ impl RendezvousServer {
         log::info!("local-ip: {:?}", rs.inner.local_ip);
         std::env::set_var("PORT_FOR_API", port.to_string());
         rs.parse_relay_servers(&get_arg("relay-servers"));
+        if let Some(every) = crate::control_api::status_interval() {
+            let pm = rs.pm.clone();
+            let relay_port = (port + 1) as u16;
+            let started = Instant::now();
+            tokio::spawn(async move {
+                let mut timer = interval(every);
+                timer.tick().await; // o primeiro tick é imediato, sem peers ainda
+                loop {
+                    timer.tick().await;
+                    let online = pm.count_online(REG_TIMEOUT).await;
+                    let uptime = started.elapsed().as_secs();
+                    crate::control_api::report_status(uptime, online, relay_port).await;
+                }
+            });
+        }
         let mut listener = create_tcp_listener(bind_addr, port).await?;
         let mut listener2 = create_tcp_listener(bind_addr, nat_port).await?;
         let mut listener3 = create_tcp_listener(bind_addr, ws_port).await?;
@@ -1158,6 +1173,7 @@ impl RendezvousServer {
     ) -> ResultType<()> {
         let started = Instant::now();
         let controller = try_into_v4(addr);
+        crate::control_api::count_punch_request();
         let (msg, to_addr) = self.handle_punch_hole_request(addr, ph, key, ws).await?;
         if let Some(addr) = to_addr {
             // peer B may have registered over websocket (logged-in client);
@@ -1186,6 +1202,7 @@ impl RendezvousServer {
                         ..Default::default()
                     });
                     log::info!("no reply to punch hole from {}, answering OFFLINE", controller);
+                    crate::control_api::count_punch_silent();
                     Self::send_to_sink(&mut sink, msg_out).await;
                 }
             });

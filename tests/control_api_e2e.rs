@@ -493,6 +493,26 @@ async fn relay_session_is_reported_to_the_api() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn server_status_is_sent_to_the_api() {
+    let _mock = spawn_mock(47999);
+    let _hbbs = spawn_hbbs_env(
+        47116,
+        Some("http://127.0.0.1:47999"),
+        &[("CONTROL_API_STATUS_SECS", "1")],
+    );
+    assert_eq!(
+        register_pk(47116, "555444338", "maquina-a").await,
+        register_pk_response::Result::OK
+    );
+    let state = wait_for_attempt(47999, r#""peers_online": 1"#);
+    assert!(
+        state.contains(r#""server": "hbbs-teste.local""#),
+        "status must carry the server name: {state}"
+    );
+    assert!(state.contains(r#""uptime_secs""#), "{state}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn vanilla_without_api_url_does_not_block() {
     let _hbbs = spawn_hbbs(42116, None);
 

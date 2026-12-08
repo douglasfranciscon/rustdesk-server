@@ -4,6 +4,7 @@ use crate::common::*;
 use hbb_common::{log, tokio, tokio::sync::Mutex};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const MSG_LOGIN_REQUIRED: &str = "Acesso negado: faça login no aplicativo para conectar.";
@@ -25,6 +26,9 @@ struct Config {
     seen_secs: u64,
     attempts: bool,
     attempt_dedupe_secs: u64,
+    /// CONTROL_API_STATUS / _SECS: envio periódico da saúde do servidor.
+    status: bool,
+    status_secs: u64,
     /// Nome publico deste hbbs (CONTROL_API_SERVER_NAME), enviado como `server` a
     /// API para distinguir os servidores redundantes. Vazio = campo nao enviado.
     server_name: String,
@@ -91,6 +95,12 @@ static CONFIG: Lazy<Config> = Lazy::new(|| {
         attempts: get_arg_or("control_api_attempts", "Y".to_owned()).to_uppercase() != "N",
         attempt_dedupe_secs: get_arg_or("control_api_attempt_dedupe_secs", "60".to_owned())
             .parse()
+            .unwrap_or(60),
+        status: get_arg_or("control_api_status", "Y".to_owned()).to_uppercase() != "N",
+        status_secs: get_arg_or("control_api_status_secs", "60".to_owned())
+            .parse()
+            .ok()
+            .filter(|s| *s > 0)
             .unwrap_or(60),
         server_name: get_arg("control_api_server_name").trim().to_lowercase(),
         jwt_keys: parse_jwt_keys(&get_arg("control_api_jwt_keys")),
@@ -733,6 +743,89 @@ pub fn report_relay(target_id: &str, from_ip: &str) {
             }
         }
     });
+}
+
+// contadores acumulados desde o início do processo: a API faz a diferença, e um
+// envio perdido não apaga a janela
+static PUNCH_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static PUNCH_SILENT: AtomicU64 = AtomicU64::new(0);
+
+pub fn count_punch_request() {
+    PUNCH_REQUESTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Punch hole sem resposta da máquina (o controlador recebeu OFFLINE).
+pub fn count_punch_silent() {
+    PUNCH_SILENT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Intervalo do envio de saúde; None quando desligado.
+pub fn status_interval() -> Option<Duration> {
+    (is_enabled() && CONFIG.status).then(|| Duration::from_secs(CONFIG.status_secs))
+}
+
+/// Conexões estabelecidas na porta do relay, de /proc/net/tcp*. Serve para o
+/// deploy com hbbs e hbbr no mesmo container; cada sessão são 2 conexões.
+fn relay_connections(relay_port: u16) -> Option<usize> {
+    let port = format!(":{:04X}", relay_port);
+    let mut total = None;
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if let Ok(table) = std::fs::read_to_string(path) {
+            let n = table
+                .lines()
+                .filter(|line| {
+                    let mut cols = line.split_whitespace().skip(1);
+                    let local = cols.next().unwrap_or_default();
+                    let state = cols.nth(1).unwrap_or_default();
+                    local.ends_with(&port) && state == "01"
+                })
+                .count();
+            total = Some(total.unwrap_or(0) + n);
+        }
+    }
+    total
+}
+
+/// Valor em MB de uma linha "Nome:   123 kB" de um arquivo de /proc.
+fn proc_mb(path: &str, name: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().find(|l| l.starts_with(name))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+/// Envia a saúde deste servidor à API. Fire-and-forget, como a auditoria.
+pub async fn report_status(uptime_secs: u64, peers_online: usize, relay_port: u16) {
+    let load_1m: Option<f64> = std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse().ok()));
+    let body = with_server(serde_json::json!({
+        "version": option_env!("BR_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+        "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "uptime_secs": uptime_secs,
+        "peers_online": peers_online,
+        "relay_connections": relay_connections(relay_port),
+        "punch_requests": PUNCH_REQUESTS.load(Ordering::Relaxed),
+        "punch_silent": PUNCH_SILENT.load(Ordering::Relaxed),
+        "load_1m": load_1m,
+        "cpus": std::thread::available_parallelism().ok().map(|n| n.get()),
+        "mem_total_mb": proc_mb("/proc/meminfo", "MemTotal:"),
+        "mem_available_mb": proc_mb("/proc/meminfo", "MemAvailable:"),
+        "hbbs_rss_mb": proc_mb("/proc/self/status", "VmRSS:"),
+    }));
+    if let Some(client) = HTTP.as_ref() {
+        let mut req = client
+            .post(format!("{}/servers/status", CONFIG.url))
+            .json(&body);
+        if !CONFIG.token.is_empty() {
+            req = req.bearer_auth(&CONFIG.token);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {}
+            Ok(resp) => log::warn!("BR_SUPORTE: servers/status returned {}", resp.status()),
+            Err(err) => log::warn!("BR_SUPORTE: servers/status failed: {}", err),
+        }
+    }
 }
 
 /// Records a blocked connection attempt for the local console diagnostics.

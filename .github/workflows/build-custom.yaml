@@ -24,6 +24,8 @@ env:
   # sqlx query! valida contra o db_v2.sqlite3 versionado em tempo de compilação
   # (antes vinha do .env, que saiu do versionamento por conter segredos)
   DATABASE_URL: sqlite://./db_v2.sqlite3
+  # versão que o hbbs informa à API em /servers/status
+  BR_VERSION: ${{ github.ref_name }}
 
 jobs:
   build-and-push:

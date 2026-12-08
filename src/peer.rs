@@ -173,6 +173,19 @@ impl PeerMap {
         self.map.read().await.get(id).cloned()
     }
 
+    /// Quantos peers registraram há menos de `timeout_ms`.
+    pub(crate) async fn count_online(&self, timeout_ms: i64) -> usize {
+        // copia as referências para não segurar o mapa enquanto lê cada peer
+        let peers: Vec<LockPeer> = self.map.read().await.values().cloned().collect();
+        let mut online = 0;
+        for peer in peers {
+            if (peer.read().await.last_reg_time.elapsed().as_millis() as i64) < timeout_ms {
+                online += 1;
+            }
+        }
+        online
+    }
+
     #[inline]
     pub(crate) async fn is_in_memory(&self, id: &str) -> bool {
         self.map.read().await.contains_key(id)
